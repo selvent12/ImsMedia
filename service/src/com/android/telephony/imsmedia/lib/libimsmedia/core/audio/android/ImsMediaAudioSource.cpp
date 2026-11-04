@@ -24,6 +24,7 @@
 #include <ImsMediaTrace.h>
 #include <ImsMediaAudioUtil.h>
 #include <ImsMediaAudioSource.h>
+#include <ImsMediaPcmGain.h>
 #include <utils/Errors.h>
 
 #include <chrono>
@@ -53,6 +54,7 @@ ImsMediaAudioSource::ImsMediaAudioSource()
     mEvsBitRate = 0;
     mEvsChAwOffset = 0;
     mIsEvsInitialized = false;
+    mTxGain = 1.0f;
     mMediaDirection = 0;
     mIsDtxEnabled = false;
     mIsOctetAligned = false;
@@ -141,6 +143,9 @@ bool ImsMediaAudioSource::Start()
     }
 
     mDisconnectedAudioStream.store(nullptr);
+    mTxGain = ImsMediaPcmGain::LoadGain(
+            "persist.radio.imsmedia.tx_gain_db");
+    IMLOGI1("[Start] tx gain[%f]", mTxGain);
     openAudioStream();
 
     if (mAudioStream == nullptr)
@@ -318,6 +323,7 @@ void* ImsMediaAudioSource::run()
             if (readSize > 0)
             {
                 IMLOGD_PACKET1(IM_PACKET_LOG_AUDIO, "[run] nReadSize[%d]", readSize);
+                ImsMediaPcmGain::Apply(buffer, static_cast<int32_t>(readSize), mTxGain);
                 const int64_t ptsUsec = ImsMediaTimer::GetTimeInMicroSeconds();
                 if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
                 {

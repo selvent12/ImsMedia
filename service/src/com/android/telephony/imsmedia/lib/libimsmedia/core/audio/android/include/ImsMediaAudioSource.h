@@ -168,6 +168,7 @@ private:
     int32_t mEvsChAwOffset;
     ImsMediaCondition mConditionExit;
     bool mIsEvsInitialized;
+    float mTxGain;
     int32_t mMediaDirection;
     bool mIsDtxEnabled;
     bool mIsOctetAligned;

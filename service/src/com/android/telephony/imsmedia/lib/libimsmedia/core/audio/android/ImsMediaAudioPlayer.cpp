@@ -31,6 +31,7 @@
 #include <ImsMediaTimer.h>
 #include <ImsMediaAudioUtil.h>
 #include <ImsMediaAudioPlayer.h>
+#include <ImsMediaPcmGain.h>
 #include <utils/Errors.h>
 
 #define AAUDIO_STATE_TIMEOUT_NANO (100 * 1000000L)
@@ -62,6 +63,7 @@ ImsMediaAudioPlayer::ImsMediaAudioPlayer()
     mEvsChAwOffset = 0;
     mEvsBandwidth = kEvsBandwidthNone;
     memset(mBuffer, 0, sizeof(mBuffer));
+    mRxGain = 1.0f;
     mEvsBitRate = 0;
     mEvsCodecHeaderMode = kRtpPayloadHeaderModeEvsHeaderFull;
     mIsOctetAligned = false;
@@ -143,6 +145,9 @@ bool ImsMediaAudioPlayer::Start()
     }
     mDisconnectedAudioStream.store(nullptr);
     mNextRecoveryTimeUs = 0;
+    mRxGain = ImsMediaPcmGain::LoadGain(
+            "persist.radio.imsmedia.rx_gain_db");
+    IMLOGI1("[Start] rx gain[%f]", mRxGain);
 
     char kMimeType[128] = {'\0'};
     switch (mCodecType)
@@ -420,6 +425,13 @@ bool ImsMediaAudioPlayer::writeAudioFrames(const uint16_t* buffer, int32_t numFr
             mAudioStream == nullptr)
     {
         return false;
+    }
+
+    if (mRxGain != 1.0f)
+    {
+        memcpy(mGainBuffer, buffer, numFrames * sizeof(mGainBuffer[0]));
+        ImsMediaPcmGain::Apply(mGainBuffer, numFrames, mRxGain);
+        buffer = reinterpret_cast<const uint16_t*>(mGainBuffer);
     }
 
     int32_t totalFramesWritten = 0;

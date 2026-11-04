@@ -174,6 +174,8 @@ private:
     int32_t mEvsChAwOffset;
     kEvsBandwidth mEvsBandwidth;
     uint16_t mBuffer[PCM_BUFFER_SIZE];
+    int16_t mGainBuffer[PCM_BUFFER_SIZE];
+    float mRxGain;
     ImsMediaMutex mMutex;
     int32_t mEvsBitRate;
     kRtpPayloadHeaderMode mEvsCodecHeaderMode;
