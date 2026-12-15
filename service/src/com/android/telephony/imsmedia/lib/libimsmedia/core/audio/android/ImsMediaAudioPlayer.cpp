@@ -47,6 +47,8 @@ static constexpr char kLowLatencyPlaybackProperty[] =
 static constexpr uint8_t kAmrNoDataFrameHeader = 0x7C;
 static constexpr uint8_t kAmrWbSpeechLostFrameHeader = 0x74;
 static constexpr uint64_t kPlaybackRecoveryIntervalUs = 100000;
+// A stream that does not get to the started state although it gets frames is opened again.
+static constexpr uint64_t kMaxStartingUs = 3000000;
 
 using namespace android;
 
@@ -55,6 +57,7 @@ ImsMediaAudioPlayer::ImsMediaAudioPlayer()
     mAudioStream = nullptr;
     mPlaybackActive = false;
     mNextRecoveryTimeUs = 0;
+    mStartingSinceUs = 0;
     mCodec = nullptr;
     mFormat = nullptr;
     mCodecType = 0;
@@ -145,6 +148,7 @@ bool ImsMediaAudioPlayer::Start()
     }
     mDisconnectedAudioStream.store(nullptr);
     mNextRecoveryTimeUs = 0;
+    mStartingSinceUs = 0;
     mRxGain = ImsMediaPcmGain::LoadGain(
             "persist.radio.imsmedia.rx_gain_db");
     IMLOGI1("[Start] rx gain[%f]", mRxGain);
@@ -242,7 +246,14 @@ bool ImsMediaAudioPlayer::Start()
     result = AAudioStream_waitForStateChange(
             mAudioStream, inputState, &nextState, AAUDIO_START_TIMEOUT_NANO);
 
-    if (result != AAUDIO_OK || nextState != AAUDIO_STREAM_STATE_STARTED)
+    if (result == AAUDIO_ERROR_TIMEOUT)
+    {
+        // The output is only slow, e.g. because the ringtone is still being stopped. The stream
+        // gets to the started state with the first frames, giving up would mute the whole call.
+        IMLOGW0("[Start] stream is still starting");
+        nextState = AAudioStream_getState(mAudioStream);
+    }
+    else if (result != AAUDIO_OK || nextState != AAUDIO_STREAM_STATE_STARTED)
     {
         IMLOGE2("[Start] Error start stream[%s], state[%s]",
                 AAudio_convertResultToText(result),
@@ -290,6 +301,7 @@ void ImsMediaAudioPlayer::Stop()
     ImsMediaMutex::Autolock lock(mMutex);
     mPlaybackActive = false;
     mNextRecoveryTimeUs = 0;
+    mStartingSinceUs = 0;
     if ((mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb) && (mCodec != nullptr))
     {
         AMediaCodec_stop(mCodec);
@@ -355,10 +367,38 @@ bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType 
         restartAudioStream(nullptr);
     }
 
-    if (mAudioStream == nullptr ||
-            AAudioStream_getState(mAudioStream) != AAUDIO_STREAM_STATE_STARTED)
+    if (mAudioStream == nullptr)
     {
         return false;
+    }
+
+    // a write also updates the state of a stream that is still starting
+    aaudio_stream_state_t state = AAudioStream_getState(mAudioStream);
+
+    if (state != AAUDIO_STREAM_STATE_STARTED && state != AAUDIO_STREAM_STATE_STARTING)
+    {
+        return false;
+    }
+
+    if (state == AAUDIO_STREAM_STATE_STARTED)
+    {
+        mStartingSinceUs = 0;
+    }
+    else
+    {
+        uint64_t nowUs = ImsMediaTimer::GetTimeInMicroSeconds();
+
+        if (mStartingSinceUs == 0)
+        {
+            mStartingSinceUs = nowUs;
+        }
+        else if (nowUs - mStartingSinceUs >= kMaxStartingUs)
+        {
+            IMLOGW0("[onDataFrame] stream does not start, open it again");
+            mStartingSinceUs = 0;
+            restartAudioStream(mAudioStream);
+            return false;
+        }
     }
 
     if (frameType == LOST && (size == 0 || buffer == nullptr) &&
@@ -692,7 +732,13 @@ void ImsMediaAudioPlayer::restartAudioStream(AAudioStream* disconnectedStream)
     result = AAudioStream_waitForStateChange(
             mAudioStream, inputState, &nextState, AAUDIO_START_TIMEOUT_NANO);
 
-    if (result != AAUDIO_OK || nextState != AAUDIO_STREAM_STATE_STARTED)
+    if (result == AAUDIO_ERROR_TIMEOUT)
+    {
+        // see Start()
+        IMLOGW0("[restartAudioStream] stream is still starting");
+        nextState = AAudioStream_getState(mAudioStream);
+    }
+    else if (result != AAUDIO_OK || nextState != AAUDIO_STREAM_STATE_STARTED)
     {
         IMLOGE2("[restartAudioStream] Error start stream[%s], state[%s]",
                 AAudio_convertResultToText(result),
@@ -704,6 +750,7 @@ void ImsMediaAudioPlayer::restartAudioStream(AAudioStream* disconnectedStream)
     }
 
     mNextRecoveryTimeUs = 0;
+    mStartingSinceUs = 0;
     IMLOGI1("[restartAudioStream] start stream state[%s]",
             AAudio_convertStreamStateToText(nextState));
 }

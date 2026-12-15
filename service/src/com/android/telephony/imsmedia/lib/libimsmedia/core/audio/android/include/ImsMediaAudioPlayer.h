@@ -165,6 +165,7 @@ private:
     AAudioStream* mAudioStream;
     bool mPlaybackActive;
     uint64_t mNextRecoveryTimeUs;
+    uint64_t mStartingSinceUs;
     std::atomic<AAudioStream*> mDisconnectedAudioStream;
     AMediaCodec* mCodec;
     AMediaFormat* mFormat;
