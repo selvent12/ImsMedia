@@ -43,9 +43,8 @@
 
 static constexpr char kLowLatencyPlaybackProperty[] =
         "persist.radio.imsmedia.low_latency_playback";
-// RFC 3267 storage headers with Q set and no following speech data.
+// RFC 3267 storage header with Q set and no following speech data.
 static constexpr uint8_t kAmrNoDataFrameHeader = 0x7C;
-static constexpr uint8_t kAmrWbSpeechLostFrameHeader = 0x74;
 static constexpr uint64_t kPlaybackRecoveryIntervalUs = 100000;
 // A stream that does not get to the started state although it gets frames is opened again.
 static constexpr uint64_t kMaxStartingUs = 3000000;
@@ -67,6 +66,7 @@ ImsMediaAudioPlayer::ImsMediaAudioPlayer()
     mEvsBandwidth = kEvsBandwidthNone;
     memset(mBuffer, 0, sizeof(mBuffer));
     mRxGain = 1.0f;
+    mNumConcealed = 0;
     mEvsBitRate = 0;
     mEvsCodecHeaderMode = kRtpPayloadHeaderModeEvsHeaderFull;
     mIsOctetAligned = false;
@@ -152,6 +152,8 @@ bool ImsMediaAudioPlayer::Start()
     mRxGain = ImsMediaPcmGain::LoadGain(
             "persist.radio.imsmedia.rx_gain_db");
     IMLOGI1("[Start] rx gain[%f]", mRxGain);
+    mConcealer.Initialize(mSamplingRate);
+    mNumConcealed = 0;
 
     char kMimeType[128] = {'\0'};
     switch (mCodecType)
@@ -317,6 +319,8 @@ void ImsMediaAudioPlayer::Stop()
 
     if (mAudioStream != nullptr)
     {
+        IMLOGI2("[Stop] concealed frames[%u], underruns[%d]", mNumConcealed,
+                AAudioStream_getXRunCount(mAudioStream));
         aaudio_stream_state_t inputState = AAUDIO_STREAM_STATE_STOPPING;
         aaudio_stream_state_t nextState = AAUDIO_STREAM_STATE_UNINITIALIZED;
         aaudio_result_t result = AAudioStream_requestStop(mAudioStream);
@@ -409,9 +413,15 @@ bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType 
             return false;
         }
 
-        uint8_t lossFrameHeader = mCodecType == kAudioCodecAmr
-                ? kAmrNoDataFrameHeader
-                : kAmrWbSpeechLostFrameHeader;
+        mNumConcealed++;
+
+        // The platform AMR-WB decoder gives silence for a lost frame
+        if (mCodecType == kAudioCodecAmrWb)
+        {
+            return writeConcealedFrame();
+        }
+
+        uint8_t lossFrameHeader = kAmrNoDataFrameHeader;
         IMLOGD_PACKET2(IM_PACKET_LOG_AUDIO,
                 "[onDataFrame] conceal lost frame codec[%d], header[%02X]", mCodecType,
                 lossFrameHeader);
@@ -527,6 +537,18 @@ bool ImsMediaAudioPlayer::writeSilenceFrame()
     return writeAudioFrames(mBuffer, numFrames);
 }
 
+bool ImsMediaAudioPlayer::writeConcealedFrame()
+{
+    const int32_t numFrames = mSamplingRate / NUM_FRAMES_PER_SEC;
+    if (numFrames <= 0 || numFrames > PCM_BUFFER_SIZE)
+    {
+        return false;
+    }
+
+    mConcealer.Conceal(reinterpret_cast<int16_t*>(mBuffer), numFrames);
+    return writeAudioFrames(mBuffer, numFrames);
+}
+
 bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size)
 {
     bool audioProduced = false;
@@ -568,6 +590,24 @@ bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size)
     AMediaCodecBufferInfo info;
     index = AMediaCodec_dequeueOutputBuffer(mCodec, &info, CODEC_TIMEOUT_NANO);
 
+    // Get the frame after a change too, otherwise all the audio is played one frame later
+    while (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED ||
+            index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
+    {
+        if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
+        {
+            if (mFormat != nullptr)
+            {
+                AMediaFormat_delete(mFormat);
+            }
+
+            mFormat = AMediaCodec_getOutputFormat(mCodec);
+            IMLOGD1("[decodeAmr] format changed, format[%s]", AMediaFormat_toString(mFormat));
+        }
+
+        index = AMediaCodec_dequeueOutputBuffer(mCodec, &info, CODEC_TIMEOUT_NANO);
+    }
+
     if (index >= 0)
     {
         IMLOGD_PACKET5(IM_PACKET_LOG_AUDIO,
@@ -586,8 +626,9 @@ bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size)
                     info.size % sizeof(mBuffer[0]) == 0)
             {
                 memcpy(mBuffer, buf + info.offset, info.size);
-                audioProduced = writeAudioFrames(
-                        mBuffer, static_cast<int32_t>(info.size / sizeof(mBuffer[0])));
+                const int32_t numFrames = static_cast<int32_t>(info.size / sizeof(mBuffer[0]));
+                mConcealer.OnFrame(reinterpret_cast<int16_t*>(mBuffer), numFrames);
+                audioProduced = writeAudioFrames(mBuffer, numFrames);
             }
             else
             {
@@ -597,20 +638,6 @@ bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size)
         }
 
         AMediaCodec_releaseOutputBuffer(mCodec, index, false);
-    }
-    else if (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
-    {
-        IMLOGD0("[decodeAmr] output buffer changed");
-    }
-    else if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
-    {
-        if (mFormat != nullptr)
-        {
-            AMediaFormat_delete(mFormat);
-        }
-
-        mFormat = AMediaCodec_getOutputFormat(mCodec);
-        IMLOGD1("[decodeAmr] format changed, format[%s]", AMediaFormat_toString(mFormat));
     }
     else if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
     {

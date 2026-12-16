@@ -21,6 +21,7 @@
 #include <aaudio/AAudio.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
+#include <ImsMediaLossConcealer.h>
 #include <ImsMediaMutex.h>
 
 #include <atomic>
@@ -159,6 +160,7 @@ private:
     static void audioErrorCallback(AAudioStream* stream, void* userData, aaudio_result_t error);
     bool writeAudioFrames(const uint16_t* buffer, int32_t numFrames);
     bool writeSilenceFrame();
+    bool writeConcealedFrame();
     bool decodeAmr(uint8_t* buffer, uint32_t size);
     bool decodeEvs(uint8_t* buffer, uint32_t size);
 
@@ -177,6 +179,8 @@ private:
     uint16_t mBuffer[PCM_BUFFER_SIZE];
     int16_t mGainBuffer[PCM_BUFFER_SIZE];
     float mRxGain;
+    ImsMediaLossConcealer mConcealer;
+    uint32_t mNumConcealed;
     ImsMediaMutex mMutex;
     int32_t mEvsBitRate;
     kRtpPayloadHeaderMode mEvsCodecHeaderMode;
