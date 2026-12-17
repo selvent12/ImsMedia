@@ -488,6 +488,10 @@ bool ImsMediaAudioPlayer::writeAudioFrames(const uint16_t* buffer, int32_t numFr
     uint64_t deadlineUs = ImsMediaTimer::GetTimeInMicroSeconds() +
             AUDIO_FRAME_DURATION_NANO / 1000;
 
+    // A blocking write ignores the timeout on the legacy path (AudioTrack). It would wait forever
+    // with the lock when the output never starts, and block the stop of the call too.
+    const bool isStarting = AAudioStream_getState(mAudioStream) != AAUDIO_STREAM_STATE_STARTED;
+
     while (totalFramesWritten < numFrames)
     {
         uint64_t nowUs = ImsMediaTimer::GetTimeInMicroSeconds();
@@ -500,7 +504,7 @@ bool ImsMediaAudioPlayer::writeAudioFrames(const uint16_t* buffer, int32_t numFr
 
         aaudio_result_t result = AAudioStream_write(mAudioStream, buffer + totalFramesWritten,
                 numFrames - totalFramesWritten,
-                static_cast<int64_t>((deadlineUs - nowUs) * 1000));
+                isStarting ? 0 : static_cast<int64_t>((deadlineUs - nowUs) * 1000));
         if (result < 0)
         {
             IMLOGE1("[writeAudioFrames] write failed[%s]", AAudio_convertResultToText(result));
