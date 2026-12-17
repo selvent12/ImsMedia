@@ -966,3 +966,46 @@ TEST_F(AudioJitterBufferTest, TestShortenDelayWithLostFrames)
 
     EXPECT_LT(delay, kStall);
 }
+
+TEST_F(AudioJitterBufferTest, TestSkipFramesOfStalledOutput)
+{
+    const uint32_t kNumFrames = 600;
+    const uint32_t kStallFrame = 300;
+
+    // The output is opened again, e.g. because the user turned the speaker on
+    for (const uint32_t stall : {120u, 200u, 300u, 480u})
+    {
+        uint32_t added = 0;
+        uint32_t timestamp = 0;
+        uint32_t delayBefore = 0;
+
+        TearDown();
+        SetUp();
+        const int32_t numDiscarded = mCallback.getNumDiscarded();
+
+        for (uint32_t i = 0; i < kNumFrames; i++)
+        {
+            const uint32_t time = i * TEST_FRAME_INTERVAL + (i >= kStallFrame ? stall : 0);
+
+            for (; added * TEST_FRAME_INTERVAL <= time; added++)
+            {
+                AddFrame(added * TEST_FRAME_INTERVAL, added, added * TEST_FRAME_INTERVAL);
+            }
+
+            ASSERT_EQ(GetFrame(time + 1, &timestamp), i >= mStartJitterBufferSize) << i;
+
+            if (i == kStallFrame - 1)
+            {
+                delayBefore = time - timestamp;
+            }
+            else if (i >= kStallFrame)
+            {
+                // Only the buffer is played after the stall, and no more frames are skipped
+                EXPECT_LE(time - timestamp, delayBefore + TEST_FRAME_INTERVAL) << stall << " " << i;
+            }
+        }
+
+        EXPECT_EQ(mCallback.getNumLost(), 0);
+        EXPECT_LE(mCallback.getNumDiscarded() - numDiscarded, stall / TEST_FRAME_INTERVAL);
+    }
+}

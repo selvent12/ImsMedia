@@ -82,6 +82,8 @@ public:
     void SetAdditionalDelay(const int32_t delayMs);
 
 private:
+    /** Skips the frames that piled up while the output was stalled, e.g. by a change of the device */
+    void SkipStalledFrames();
     void Resync(uint32_t spareFrames);
     void CountLostFrames(int32_t currentSeq, int32_t lastSeq);
     uint32_t GetDropVoiceRateInDuration(uint32_t duration, uint32_t currentTime);

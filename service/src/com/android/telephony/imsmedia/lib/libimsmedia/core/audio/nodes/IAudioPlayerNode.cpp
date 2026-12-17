@@ -31,6 +31,10 @@
 #define JITTER_BUFFER_SIZE_MAX    15
 #define AUDIO_PLAYER_STOP_TIMEOUT 3000
 
+// MAX_OUTPUT_STALL of the jitter buffer without the frame interval: the next frame is already due
+// 20 ms after the last one
+static constexpr int64_t kMaxOutputStallUs = 80000;
+
 IAudioPlayerNode::IAudioPlayerNode(BaseSessionCallback* callback) :
         JitterBufferControlNode(callback, IMS_MEDIA_AUDIO)
 {
@@ -473,6 +477,13 @@ void* IAudioPlayerNode::run()
         nNextTime += 20000;
         uint64_t nCurrTime = ImsMediaTimer::GetTimeInMicroSeconds();
         int64_t nTime = nNextTime - nCurrTime;
+
+        // The jitter buffer skips the frames of a long stall, do not hurry to play them
+        if (nTime < -kMaxOutputStallUs)
+        {
+            nNextTime = nCurrTime;
+            continue;
+        }
 
         if (nTime < 0)
         {

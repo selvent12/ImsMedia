@@ -54,6 +54,7 @@
 #define UNUSED_DELAY_STEP      (50)            // number of voice frames
 #define LONG_DELAY_WINDOW      (50)            // number of voice frames
 #define LONG_DELAY_MARGIN      (60)            // ms unit
+#define MAX_OUTPUT_STALL       (100)           // ms unit
 
 AudioJitterBuffer::AudioJitterBuffer()
 {
@@ -307,7 +308,14 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
     ImsMediaMutex::Autolock lock(mMutex);
 
     IMLOGD_PACKET1(IM_PACKET_LOG_JITTER, "[Get] time diff=%d", currentTime - mPrevGetTime);
+    const bool isOutputStalled = !mWaiting && mPrevGetTime != 0 &&
+            static_cast<int32_t>(currentTime - mPrevGetTime) > MAX_OUTPUT_STALL;
     mPrevGetTime = currentTime;
+
+    if (isOutputStalled)
+    {
+        SkipStalledFrames();
+    }
 
     DataEntry* pEntry = nullptr;
     bool bForceToPlay = false;
@@ -779,6 +787,48 @@ void AudioJitterBuffer::Resync(uint32_t spareFrames)
     {
         mCurrPlayingTS = entry->nTimestamp;
     }
+}
+
+void AudioJitterBuffer::SkipStalledFrames()
+{
+    DataEntry* entry = nullptr;
+
+    if (!mDataQueue.GetLast(&entry) || entry == nullptr ||
+            entry->subtype == MEDIASUBTYPE_REFRESHED)
+    {
+        return;
+    }
+
+    // The same number of frames as after a resync
+    const uint32_t playingTimestamp = entry->nTimestamp -
+            (mCurrJitterBufferSize + mMaxFramesInPacket - 1) * FRAME_INTERVAL;
+    const int32_t skipped = static_cast<int32_t>(playingTimestamp - mCurrPlayingTS);
+
+    // A larger step is a timestamp jump of the sender
+    if (skipped <= 0 || skipped > MAX_QUEUE_SIZE * FRAME_INTERVAL)
+    {
+        return;
+    }
+
+    IMLOGI2("[SkipStalledFrames] skip=%d ms, queue=%u", skipped, GetCount());
+
+    while (mDataQueue.Get(&entry) && entry->subtype != MEDIASUBTYPE_REFRESHED &&
+            static_cast<int32_t>(entry->nTimestamp - playingTimestamp) < 0)
+    {
+        if (entry->eDataType != MEDIASUBTYPE_AUDIO_SID)
+        {
+            CollectRxRtpStatus(entry->nSeqNum, kRtpStatusDiscarded);
+        }
+
+        CountLostFrames(entry->nSeqNum, mLastPlayedSeqNum);
+        mLastPlayedSeqNum = entry->nSeqNum;
+        mLastPlayedTimestamp = entry->nTimestamp;
+        mDataQueue.Delete();
+    }
+
+    mCurrPlayingTS = playingTimestamp;
+    mListPlayoutDelay.clear();
+    mListLateness.clear();
 }
 
 void AudioJitterBuffer::CountLostFrames(int32_t currentSeq, int32_t lastSeq)
