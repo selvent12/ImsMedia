@@ -49,6 +49,7 @@
 #define STEADY_LATE_SLOT       (1000)          // ms unit
 #define STEADY_LATE_SLOTS      (5)
 #define MIN_STEADY_LATE_SLOTS  (4)             // slots with a late frame
+#define MAX_LATENESS_ENTRIES   (STEADY_LATE_SLOTS * STEADY_LATE_SLOT / FRAME_INTERVAL)
 #define MAX_STEADY_LATENESS    (280)           // ms unit
 #define UNUSED_DELAY_WINDOW    (500)           // number of voice frames
 #define UNUSED_DELAY_STEP      (50)            // number of voice frames
@@ -292,8 +293,13 @@ void AudioJitterBuffer::Add(ImsMediaSubType subtype, uint8_t* pbBuffer, uint32_t
     // update jitter buffer size
     if (!mWaiting && mUpdatedDelay == 0)
     {
-        // The analyser does not know about the additional delay
-        const uint32_t jitterBufferSize = mCurrJitterBufferSize - GetNumAdditionalFrames();
+        // The analyser does not know about the additional delay. A new stream starts with the
+        // initial size, which does not include it.
+        const uint32_t additionalFrames = GetNumAdditionalFrames();
+        const uint32_t jitterBufferSize =
+                mCurrJitterBufferSize >= mMinJitterBufferSize + additionalFrames
+                ? mCurrJitterBufferSize - additionalFrames
+                : mMinJitterBufferSize;
         uint32_t nextJitterBufferSize =
                 mJitterAnalyzer.GetNextJitterBufferSize(jitterBufferSize, arrivalTime);
         mCheckUpdateJitterPacketCnt = 0;
@@ -576,6 +582,12 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
             CollectRxRtpStatus(pEntry->nSeqNum, kRtpStatusLate);
             mListDropVoiceFrames.push_back(currentTime);
             mListLateness.push_back({currentTime, mCurrPlayingTS - pEntry->nTimestamp});
+
+            // a flood of late packets must not make the list long
+            if (mListLateness.size() > MAX_LATENESS_ENTRIES)
+            {
+                mListLateness.pop_front();
+            }
 
             // keep the list 3 times of the drop window
             if (mListDropVoiceFrames.size() > DROP_WINDOW * 3 / FRAME_INTERVAL)
@@ -909,8 +921,13 @@ uint32_t AudioJitterBuffer::GetSteadyLateness(uint32_t currentTime)
 
     for (const auto& [time, late] : mListLateness)
     {
-        slots |= 1 << ((currentTime - time) / STEADY_LATE_SLOT);
-        lateness = std::max(lateness, late);
+        const uint32_t slot = (currentTime - time) / STEADY_LATE_SLOT;
+
+        if (slot < STEADY_LATE_SLOTS)
+        {
+            slots |= 1u << slot;
+            lateness = std::max(lateness, late);
+        }
     }
 
     return std::popcount(slots) >= MIN_STEADY_LATE_SLOTS && lateness <= MAX_STEADY_LATENESS

@@ -849,6 +849,27 @@ TEST_F(AudioJitterBufferTest, TestSizeLimitWithAdditionalDelay)
     }
 }
 
+TEST_F(AudioJitterBufferTest, TestFloodOfLateFrames)
+{
+    uint32_t timestamp = 0;
+
+    for (uint32_t i = 0; i < 200; i++)
+    {
+        const uint32_t time = i * TEST_FRAME_INTERVAL;
+        AddFrame(time, i, time);
+        GetFrame(time + 1, &timestamp);
+    }
+
+    // Thousands of old frames within a few seconds, all of them late
+    for (uint32_t i = 0; i < 20000; i++)
+    {
+        const uint32_t time = 200 * TEST_FRAME_INTERVAL + i / 10;
+        AddFrame((i % 100) * TEST_FRAME_INTERVAL, 70000 + i, time);
+        GetFrame(time + 1, &timestamp);
+        ASSERT_LE(mJitterBuffer->GetCurrentSize(), static_cast<uint32_t>(mMaxJitterBufferSize));
+    }
+}
+
 TEST_F(AudioJitterBufferTest, TestSizeLimitWithPendingUpdate)
 {
     const uint32_t kNumFrames = 6000;

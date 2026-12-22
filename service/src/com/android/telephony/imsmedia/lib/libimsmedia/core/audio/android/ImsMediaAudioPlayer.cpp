@@ -40,6 +40,7 @@
 #define NUM_FRAMES_PER_SEC        (50)
 #define DEFAULT_SAMPLING_RATE     (8000)
 #define CODEC_TIMEOUT_NANO        (100000)
+#define MAX_OUTPUT_CHANGES        (4)       // in a row, a codec must not keep us here
 
 static constexpr char kLowLatencyPlaybackProperty[] =
         "persist.radio.imsmedia.low_latency_playback";
@@ -595,8 +596,10 @@ bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size)
     index = AMediaCodec_dequeueOutputBuffer(mCodec, &info, CODEC_TIMEOUT_NANO);
 
     // Get the frame after a change too, otherwise all the audio is played one frame later
-    while (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED ||
-            index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
+    for (int32_t changes = 0; changes < MAX_OUTPUT_CHANGES &&
+            (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED ||
+                    index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED);
+            changes++)
     {
         if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
         {

@@ -34,7 +34,7 @@ class ImsMediaLossConcealer
 public:
     void Initialize(int32_t samplingRate)
     {
-        mRate = std::min(samplingRate > 0 ? samplingRate : 16000, kMaxRate);
+        mRate = std::clamp(samplingRate > 0 ? samplingRate : kMaxRate, kMinRate, kMaxRate);
         memset(mHistory, 0, sizeof(mHistory));
         memset(mPeriod, 0, sizeof(mPeriod));
         mLag = 0;
@@ -90,6 +90,7 @@ public:
     }
 
 private:
+    static constexpr int32_t kMinRate = 8000;
     static constexpr int32_t kMaxRate = 16000;
     static constexpr int32_t kMaxLag = kMaxRate / 50;
     static constexpr int32_t kHistory = kMaxLag * 2;
